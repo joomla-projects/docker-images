@@ -1,5 +1,12 @@
 #!/bin/bash
 
+# Abort on any error, on unset variables and on failures inside pipes,
+# so that a broken build is never packaged and uploaded.
+set -euo pipefail
+
+: "${DRONE_PULL_REQUEST:?DRONE_PULL_REQUEST must be set}"
+: "${HTTP_ROOT:?HTTP_ROOT must be set}"
+
 echo "###########################"
 echo "Start building the packages"
 echo "###########################"
@@ -10,6 +17,13 @@ current_directory=$(pwd)
 MAJORVERSION=`php -r 'const _JEXEC=true; const JPATH_PLATFORM=true; require("libraries/src/Version.php"); echo \Joomla\CMS\Version::MAJOR_VERSION;'`
 EXTRAVERSION=`php -r 'const _JEXEC=true; const JPATH_PLATFORM=true; require("libraries/src/Version.php"); echo \Joomla\CMS\Version::EXTRA_VERSION;'`
 EXTRAVERSION="${EXTRAVERSION}+pr.${DRONE_PULL_REQUEST}"
+
+TEMPLATEDIR="/build_templates/j${MAJORVERSION}"
+
+if [ ! -f "${TEMPLATEDIR}/pr_list.xml" ] || [ ! -f "${TEMPLATEDIR}/pr_extension.xml" ]; then
+  echo "ERROR: No update templates found for Joomla ${MAJORVERSION} in ${TEMPLATEDIR}" >&2
+  exit 1
+fi
 
 (
 cat <<JOOMLA
@@ -33,7 +47,7 @@ git tag -m "${PRVERSIONSTRING}" "${PRVERSIONSTRING}"
 php build/build.php --remote="${PRVERSIONSTRING}" --exclude-gzip --exclude-bzip2 --include-zstd --disable-patch-packages
 
 # Move files to upload directory
-mkdir upload
+mkdir -p upload
 mv build/tmp/packages/* ./upload
 echo "Finished build."
 
@@ -46,18 +60,20 @@ PRUPDATELISTURL="${DOWNLOADURL}/pr_list.xml"
 PRUPDATEEXTENSIONURL="${DOWNLOADURL}/pr_extension.xml"
 
 PACKAGEFILES=""
+PRUPDATEPACKAGEURL=""
 for packagefile in ./upload/*
 do
   file=$(basename $packagefile)
-  PACKAGEFILES="${PACKAGEFILES}<li><a href="${DOWNLOADURL}/${file}">${file}</a></li>"
+  PACKAGEFILES="${PACKAGEFILES}<li><a href='${DOWNLOADURL}/${file}'>${file}</a></li>"
 
   if [[ "$file" == *"Update_Package.zip"* ]]; then
     PRUPDATEPACKAGEURL="${DOWNLOADURL}/${file}"
   fi
 done
 
-MENU=`curl https://cdn.joomla.org/template/renderer.php?section=menu&language=en-GB`
-FOOTER=`curl https://cdn.joomla.org/template/renderer.php?section=footer&language=en-GB`
+# Menu and footer are cosmetic, so a CDN outage must not fail the build
+MENU=$(curl -fsS "https://cdn.joomla.org/template/renderer.php?section=menu&language=en-GB" || echo "")
+FOOTER=$(curl -fsS "https://cdn.joomla.org/template/renderer.php?section=footer&language=en-GB" || echo "")
 
 template=$(</build_templates/index.html)
 
@@ -80,9 +96,9 @@ template=${template//%loginroute%/"https://ci.joomla.org/login"}
 template=${template//%logintext%/"Drone Login"}
 template=${template//%currentyear%/"`date +%Y`"}
 
-echo $template > ./upload/index.html
+printf '%s\n' "$template" > ./upload/index.html
 
-template=$(</build_templates/j${MAJORVERSION}/pr_list.xml)
+template=$(<"${TEMPLATEDIR}/pr_list.xml")
 
 template=${template//%PRGITHUBURL%/"${PRGITHUBURL}"}
 template=${template//%PRISSUESURL%/"https://issues.joomla.org/tracker/joomla-cms/%PRID%"}
@@ -100,9 +116,9 @@ template=${template//%JOOMLAVERSION%/"${JOOMLAVERSION}"}
 template=${template//%PRUPDATEEXTENSIONURL%/"${PRUPDATEEXTENSIONURL}"}
 
 
-echo $template > ./upload/pr_list.xml
+printf '%s\n' "$template" > ./upload/pr_list.xml
 
-template=$(</build_templates/j${MAJORVERSION}/pr_extension.xml)
+template=$(<"${TEMPLATEDIR}/pr_extension.xml")
 
 template=${template//%PRGITHUBURL%/"${PRGITHUBURL}"}
 template=${template//%PRISSUESURL%/"https://issues.joomla.org/tracker/joomla-cms/%PRID%"}
@@ -117,7 +133,7 @@ template=${template//%PRCOMMITURL%/"https://github.com/joomla/joomla-cms/tree/%P
 template=${template//%PRCOMMIT%/"${DRONE_COMMIT}"}
 template=${template//%JOOMLAVERSION%/"${JOOMLAVERSION}"}
 
-echo $template > ./upload/pr_extension.xml
+printf '%s\n' "$template" > ./upload/pr_extension.xml
 
 # Clean up temporary files
 rm -rf build/tmp
