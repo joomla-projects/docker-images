@@ -1,37 +1,28 @@
 FROM php:8.4-cli-trixie
 
-LABEL authors="Harald Leithner"
+LABEL org.opencontainers.image.authors="Harald Leithner"
 
-# Build process supplies the current composer-setup.php signature
-ARG COMPOSERSIG
-
-RUN seq 1 8 | xargs -I{} mkdir -p /usr/share/man/man{}
-RUN apt-get update
-RUN apt-get install -y ca-certificates curl gnupg
-RUN mkdir -p /etc/apt/keyrings
-RUN curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
-RUN echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" | tee /etc/apt/sources.list.d/nodesource.list
-RUN apt-get update
-RUN apt-get install -y git unzip zstd zip nodejs tar diffutils lftp wget rclone
-
-RUN php -r "copy('https://getcomposer.org/installer', 'composer-setup.php');" \
-    && php -r "if (hash_file('sha384', 'composer-setup.php') === '$COMPOSERSIG') { echo 'Installer verified'; } else { echo 'Installer corrupt'; unlink('composer-setup.php'); } echo PHP_EOL;" \
-    && php composer-setup.php \
-    && php -r "unlink('composer-setup.php');" \
-    && mv composer.phar /usr/local/bin/composer
+# Composer is taken from the official image, which replaces the manual
+# download and signature check of composer-setup.php
+COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 
 ENV COMPOSER_CACHE_DIR="/tmp/composer-cache"
 
-ADD cloudflare_clear_cache /bin
-ADD drone_prepare_package.sh /bin
-ADD add_github_status.sh /bin
-ADD notify /bin
+# The man directories are missing in the slim base image and some
+# packages fail to install without them
+RUN seq 1 8 | xargs -I{} mkdir -p /usr/share/man/man{} \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+    && mkdir -p /etc/apt/keyrings \
+    && curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg \
+    && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" > /etc/apt/sources.list.d/nodesource.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends git unzip zstd zip nodejs tar diffutils lftp wget rclone openssh-client patch \
+    && rm -rf /var/lib/apt/lists/*
 
-ADD templates /build_templates
+COPY cloudflare_clear_cache drone_prepare_package.sh add_github_status.sh notify /bin/
+RUN chmod +x /bin/cloudflare_clear_cache /bin/drone_prepare_package.sh /bin/add_github_status.sh /bin/notify
 
-RUN php -v
+COPY templates /build_templates
 
-RUN chmod +x /bin/cloudflare_clear_cache
-RUN chmod +x /bin/drone_prepare_package.sh
-RUN chmod +x /bin/add_github_status.sh
-RUN chmod +x /bin/notify
+RUN php -v && composer --version && node --version
